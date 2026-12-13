@@ -1,11 +1,39 @@
 package app.wacr.android
 
+import android.os.SystemClock
 import app.wacr.core.Diag
+import app.wacr.core.ResilientServerSocket
 import app.wacr.core.ApiRouter
 import fi.iki.elonen.NanoHTTPD
 
 /** NanoHTTPD adapter: reads the raw body and hands everything to the pure ApiRouter. */
 class ApiServer(host: String, port: Int, private val router: ApiRouter) : NanoHTTPD(host, port) {
+    private var lastErrLogMs = 0L
+    private var errsSinceLog = 0
+
+    init {
+        // NanoHTTPD retries accept() at once and never pauses; this socket backs off and rebinds instead.
+        setServerSocketFactory(ServerSocketFactory {
+            ResilientServerSocket(onError = ::acceptFailed, onRebind = ::rebound)
+        })
+    }
+
+    private fun acceptFailed(e: Exception, streak: Int, waitMs: Long) {
+        Diag.inc("api.accept.err." + e.javaClass.simpleName)
+        errsSinceLog += 1
+        val now = SystemClock.elapsedRealtime()
+        if (streak == 1 || now - lastErrLogMs >= 60_000) {
+            lastErrLogMs = now
+            DiagLog.event("api accept failed streak=$streak errors=$errsSinceLog wait=${waitMs}ms ${e.javaClass.simpleName}: ${e.message}")
+            errsSinceLog = 0
+        }
+    }
+
+    private fun rebound(ok: Boolean, e: Exception?) {
+        Diag.inc(if (ok) "api.rebind.ok" else "api.rebind.fail")
+        DiagLog.event("api server rebind ok=$ok ${e?.javaClass?.simpleName ?: ""} ${e?.message ?: ""}".trim())
+    }
+
     override fun serve(session: IHTTPSession): Response {
         val len = session.headers["content-length"]?.toLongOrNull() ?: 0L
         if (len > MAX_BODY) return json(413, """{"ok":false,"error":"body_too_large"}""")

@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import app.wacr.core.BindHosts
 import app.wacr.core.CommandJournal
 import app.wacr.core.CommandLoop
 import app.wacr.core.CommandPollPolicy
@@ -51,7 +52,9 @@ class RelayService : Service() {
         if (server?.isAlive == true) return
         val r = Relay.get(this)
         try {
-            server = ApiServer(r.config.bindHost, r.config.port, r.router).also { it.start(30_000, false) }
+            val listen = BindHosts.listenAddress(r.config.bindHost)
+            DiagLog.event("api server bind configured=${r.config.bindHost} listen=$listen port=${r.config.port}")
+            server = ApiServer(listen, r.config.port, r.router).also { it.start(30_000, false) }
             lastServerError = null
         } catch (e: Exception) {
             lastServerError = "${e.javaClass.simpleName}: ${e.message}"

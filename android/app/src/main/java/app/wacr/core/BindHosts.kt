@@ -16,6 +16,17 @@ object BindHosts {
         return isNumericAddress(s)
     }
 
+    /**
+     * The address the server socket actually binds. A specific non-loopback IPv4 address (a tailnet or Wi-Fi
+     * address) becomes the wildcard, so the listener survives that interface restarting. Loopback, the
+     * wildcard and IPv6 values are kept. Every request still needs the bearer token.
+     */
+    fun listenAddress(host: String): String {
+        val s = host.trim()
+        if (!V4.matches(s) || s == "0.0.0.0" || s.startsWith("127.")) return s
+        return "0.0.0.0"
+    }
+
     /** Empty or illegal values fall back to loopback. */
     fun normalize(raw: String?): String {
         val s = raw?.trim().orEmpty()
