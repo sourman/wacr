@@ -84,6 +84,7 @@ class CommandLoop(
                 if (!pollAllowed()) {
                     flushUnacked()
                     if (stop || relayUrl().isEmpty()) return
+                    Diag.inc("cmd.park")
                     awaitPollAllowed()
                     continue
                 }
@@ -95,16 +96,21 @@ class CommandLoop(
                 if (lastIdle) return
                 when {
                     lastFailed -> {
+                        Diag.inc("cmd.backoff")
                         sleep(backoffMs(streak))
                         streak += 1
                     }
                     else -> {
                         streak = 0
-                        if (lastEmptyPoll && idleGapMs > 0) sleep(idleGapMs)
+                        if (lastEmptyPoll && idleGapMs > 0) {
+                            Diag.inc("cmd.idle_gap")
+                            sleep(idleGapMs)
+                        }
                     }
                 }
             } catch (e: Exception) {
                 onStatus(e.javaClass.simpleName)
+                Diag.inc("cmd.err." + e.javaClass.simpleName)
                 if (stop) break
                 sleep(backoffMs(streak))
                 streak += 1
@@ -141,6 +147,7 @@ class CommandLoop(
     }
 
     private fun execute(auth: String, cmd: Inbound) {
+        Diag.inc("cmd.exec." + Diag.pathKey(cmd.path))
         val existing = journal.get(cmd.id)
         when {
             existing == null || existing.specHash != cmd.specHash -> {
@@ -177,6 +184,7 @@ class CommandLoop(
             (wait + 10) * 1000,
         )
         note(resp.status)
+        Diag.inc("cmd.poll." + resp.status)
         if (resp.status !in 200..299) return null
         val root = JSONObject(resp.body)
         if (root.isNull("command")) return null

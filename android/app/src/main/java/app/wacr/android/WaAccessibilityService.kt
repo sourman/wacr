@@ -1,5 +1,7 @@
 package app.wacr.android
 
+import android.os.SystemClock
+import app.wacr.core.Diag
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
@@ -21,6 +23,8 @@ import app.wacr.core.WA_PKGS
 class WaAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
+        DiagLog.start(applicationContext)
+        DiagLog.event("a11y connected")
         limitToWhatsApp()
     }
 
@@ -35,6 +39,7 @@ class WaAccessibilityService : AccessibilityService() {
 
     private fun applyWatch(packages: Array<String>?) {
         val info = serviceInfo ?: return
+        DiagLog.event("a11y watch packages=${packages?.joinToString(",") ?: "all"}")
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         info.packageNames = packages
         info.notificationTimeout = 10_000
@@ -45,11 +50,17 @@ class WaAccessibilityService : AccessibilityService() {
         serviceInfo = info
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        Diag.inc("a11y.event." + (event?.eventType ?: 0))
+    }
+
+    override fun onInterrupt() {
+        Diag.inc("a11y.interrupt")
+    }
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        DiagLog.event("a11y destroyed")
         super.onDestroy()
     }
 
@@ -64,12 +75,15 @@ class WaAccessibilityService : AccessibilityService() {
 
     /** Snapshot the active window into plain UiNodes. */
     fun snapshot(maxNodes: Int = 4000): UiNode? {
-        val root = rootInActiveWindow ?: return null
+        val root = rootInActiveWindow ?: run { Diag.inc("a11y.snapshot.noroot"); return null }
         val count = intArrayOf(0)
+        val t0 = SystemClock.elapsedRealtime()
         return try {
             convert(root, 0, count, maxNodes)
         } finally {
             recycleQuietly(root)
+            Diag.time("a11y.snapshot", SystemClock.elapsedRealtime() - t0)
+            Diag.inc("a11y.snapshot.nodes", count[0].toLong())
         }
     }
 
@@ -103,6 +117,7 @@ class WaAccessibilityService : AccessibilityService() {
     }
 
     fun findById(fullId: String): AccessibilityNodeInfo? {
+        Diag.inc("a11y.findById")
         val root = rootInActiveWindow ?: return null
         try {
             val found = root.findAccessibilityNodeInfosByViewId(fullId) ?: return null
@@ -206,6 +221,7 @@ class WaAccessibilityService : AccessibilityService() {
 
     /** First visible node matching [pred]; the caller recycles it. Does not recycle the returned node. */
     fun findNode(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        Diag.inc("a11y.findNode")
         val root = rootInActiveWindow ?: return null
         val obtained = ArrayList<AccessibilityNodeInfo>()
         var hit: AccessibilityNodeInfo? = null

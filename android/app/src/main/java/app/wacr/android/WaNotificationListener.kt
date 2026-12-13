@@ -1,5 +1,6 @@
 package app.wacr.android
 
+import app.wacr.core.Diag
 import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -10,6 +11,7 @@ class WaNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         val r = Relay.get(this)
         r.listenerConnected = true
+        DiagLog.event("listener connected")
         // Record what is already in the shade as seen, so a reconnect does not replay old messages.
         try {
             activeNotifications?.filter { it.packageName in WA_PKGS }?.forEach { sbn ->
@@ -22,10 +24,12 @@ class WaNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         Relay.get(this).listenerConnected = false
+        DiagLog.event("listener disconnected; requesting rebind")
         requestRebind(ComponentName(this, WaNotificationListener::class.java))
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        Diag.inc("notif.posted.all")
         if (sbn.packageName !in WA_PKGS) return
         try {
             Relay.get(this).onNotification(Extract.raw(sbn), Extract.replyAction(sbn.notification))
@@ -35,6 +39,7 @@ class WaNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        Diag.inc("notif.removed.all")
         if (sbn.packageName in WA_PKGS) Relay.get(this).onRemoved(sbn.key)
     }
 }

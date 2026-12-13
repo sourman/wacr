@@ -1,5 +1,6 @@
 package app.wacr.android
 
+import app.wacr.core.Diag
 import android.app.Notification
 import android.content.Context
 import android.util.Log
@@ -52,7 +53,8 @@ class Relay private constructor(private val app: Context) {
 
     /** Called by the listener for each posted notification. seed=true records without posting. */
     fun onNotification(raw: RawNotification, reply: Notification.Action?, seed: Boolean = false) {
-        val upd = NotificationParser.parse(raw) ?: return
+        Diag.inc(if (seed) "notif.seed" else "notif.wa")
+        val upd = NotificationParser.parse(raw) ?: run { Diag.inc("notif.unparsed"); return }
         synchronized(this) {
             recent.remove(upd.chatKey)
             recent[upd.chatKey] = upd
@@ -62,11 +64,13 @@ class Relay private constructor(private val app: Context) {
                 while (replies.size > 50) replies.remove(replies.keys.first())
             }
         }
-        val fresh = deduper.fresh(upd) ?: return
+        val fresh = deduper.fresh(upd) ?: run { Diag.inc("notif.dup"); return }
+        Diag.inc("notif.fresh")
         saveSeen()
         if (seed || Payload.isDenied(fresh.who, config.denylist)) return
         if (config.webhookUrl.isEmpty()) return
         queue.enqueue(Payload.unread(listOf(fresh)).toString())
+        Diag.inc("webhook.enqueue")
         kick()
     }
 
@@ -106,11 +110,15 @@ class Relay private constructor(private val app: Context) {
     }
 
     private fun drain() {
+        Diag.inc("webhook.drain")
         for (item in queue.due()) {
             if (post(item.body)) queue.markOk(item.id) else queue.markFailed(item.id)
         }
         val wait = queue.nextDelayMs()
-        if (wait != null) scheduleDrain(wait)
+        if (wait != null) {
+            Diag.inc("webhook.retry_armed")
+            scheduleDrain(wait)
+        }
     }
 
     private fun post(body: String): Boolean {
@@ -139,9 +147,11 @@ class Relay private constructor(private val app: Context) {
             c.disconnect()
             lastWebhookStatus = "HTTP $code"
             lastWebhookAt = System.currentTimeMillis()
+            Diag.inc("webhook.http." + code)
             code in 200..299
         } catch (e: Exception) {
             lastWebhookStatus = "fail: ${e.javaClass.simpleName}"
+            Diag.inc("webhook.err." + e.javaClass.simpleName)
             Log.w(TAG, "webhook post failed", e)
             false
         }
@@ -174,7 +184,10 @@ class Relay private constructor(private val app: Context) {
         const val TAG = "wacr"
         @Volatile private var inst: Relay? = null
         fun get(ctx: Context): Relay = inst ?: synchronized(this) {
-            inst ?: Relay(ctx.applicationContext).also { inst = it }
+            inst ?: Relay(ctx.applicationContext).also {
+                inst = it
+                DiagLog.start(ctx.applicationContext)
+            }
         }
     }
 }

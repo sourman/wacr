@@ -33,6 +33,8 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DiagLog.start(applicationContext)
+        DiagLog.event("service start action=${intent?.action} flags=$flags id=$startId")
         startInForeground()
         if (intent?.action == ACTION_RESTART) stopServer()
         startServer()
@@ -63,6 +65,7 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
+        DiagLog.event("service destroyed")
         commandLoop?.requestStop()
         stopServer()
         super.onDestroy()
@@ -72,6 +75,7 @@ class RelayService : Service() {
         synchronized(RelayService::class.java) {
             val r = Relay.get(this)
             if (RelayUrl.normalize(r.config.relayUrl).isEmpty()) {
+                DiagLog.event("command loop off: relay url empty")
                 commandLoop?.nudge()
                 return
             }
@@ -93,7 +97,11 @@ class RelayService : Service() {
                 onWake = { gate.nudge() },
             )
             commandLoop = loop
-            commandThread = Thread({ loop.run() }, "wacr-commands").apply {
+            DiagLog.event("command loop starting")
+            commandThread = Thread({
+                loop.run()
+                DiagLog.event("command loop exited")
+            }, "wacr-commands").apply {
                 isDaemon = true
                 start()
             }
@@ -164,6 +172,7 @@ internal class CommandPollGate(private val ctx: Context) {
 
     fun park() {
         if (released || allows()) return
+        DiagLog.event("command gate parked")
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) = wake()
         }
@@ -179,6 +188,7 @@ internal class CommandPollGate(private val ctx: Context) {
         try {
             synchronized(lock) {
                 while (!released && !allows() && !nudged) lock.wait()
+                DiagLog.event("command gate woke released=$released allows=${allows()} nudged=$nudged")
                 nudged = false
             }
         } finally {

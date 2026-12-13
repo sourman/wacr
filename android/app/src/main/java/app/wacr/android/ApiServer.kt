@@ -1,5 +1,6 @@
 package app.wacr.android
 
+import app.wacr.core.Diag
 import app.wacr.core.ApiRouter
 import fi.iki.elonen.NanoHTTPD
 
@@ -21,7 +22,11 @@ class ApiServer(host: String, port: Int, private val router: ApiRouter) : NanoHT
             null
         }
         val q = session.parameters.mapValues { it.value.firstOrNull().orEmpty() }
-        val r = router.handle(session.method.name, session.uri, q, session.headers["authorization"], body)
+        val key = "api.local." + Diag.pathKey(session.uri)
+        val r = Diag.timed(key) {
+            router.handle(session.method.name, session.uri, q, session.headers["authorization"], body)
+        }
+        Diag.inc("api.local.status." + r.status)
         if (r.bytes != null) {
             val status = object : Response.IStatus {
                 override fun getDescription() = "${r.status} ${REASONS[r.status] ?: "Status"}"
