@@ -365,6 +365,7 @@ class AndroidBackend(
         var lastHeader: String? = null
         var verifiedBy: String? = null
         var armed = false
+        var shareWatch = false
         try {
             ctx.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(ChatMatch.readUri(digits))).setPackage(pkg)
@@ -425,6 +426,8 @@ class AndroidBackend(
             }
             VoiceInbox.arm()
             armed = true
+            shareWatch = true
+            svc.includeShareSheet()
             if (!tapShare(svc, pkg)) return fromFolderOr(out, pkg, bubble, "share_unavailable")
             var tappedUs = false
             waitFor(10_000) {
@@ -437,6 +440,7 @@ class AndroidBackend(
             if (got != null) return audioOut(out, got.first, got.second, "share")
             return fromFolderOr(out, pkg, bubble, if (tappedUs) "timeout" else "share_unavailable")
         } finally {
+            if (shareWatch) svc.limitToWhatsApp()
             if (armed) VoiceInbox.cancel()
             if (out.optString("error") != "background_start_blocked") {
                 clearSelection(svc)

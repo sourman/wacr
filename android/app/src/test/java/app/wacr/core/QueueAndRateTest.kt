@@ -35,6 +35,17 @@ class QueueAndRateTest {
         assertEquals(1, q.size())
     }
 
+    @Test fun nextDelayIsTheSoonerPendingItem() {
+        val q = RetryQueue(MemoryQueueStore(), { now }, baseDelayMs = 1000)
+        assertEquals(null, q.nextDelayMs())
+        val item = q.enqueue("a")
+        assertEquals(0L, q.nextDelayMs())
+        assertTrue(q.markFailed(item.id))
+        assertEquals(1000L, q.nextDelayMs())
+        now += 400
+        assertEquals(600L, q.nextDelayMs())
+    }
+
     @Test fun backoffCapped() {
         val q = RetryQueue(MemoryQueueStore(), { now }, baseDelayMs = 15_000, maxDelayMs = 60_000)
         assertEquals(15_000, q.backoff(1))

@@ -19,6 +19,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /** Process-wide state: inbound pipeline (notification -> dedupe -> queue -> webhook) and the API router. */
 class Relay private constructor(private val app: Context) {
@@ -33,7 +35,13 @@ class Relay private constructor(private val app: Context) {
     val router = ApiRouter(
         { config.token }, backend, guard, limiter, { config.allowedTargets }, screen,
     )
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "wacr-delivery").apply { isDaemon = true }
+    }
+    private val deliveryLock = Any()
+    private var delivery: ScheduledFuture<*>? = null
+    private var deliveryAt = Long.MAX_VALUE
+    private var deliveryPending = false
 
     @Volatile var listenerConnected = false
     @Volatile var lastWebhookStatus: String = "never"
@@ -70,13 +78,39 @@ class Relay private constructor(private val app: Context) {
     fun recentChats(): List<ChatUpdate> = synchronized(this) { recent.values.toList().reversed() }
     fun replyFor(key: String): Notification.Action? = synchronized(this) { replies[key] }
 
-    /** Drain due webhook posts on the io thread. */
+    /**
+     * Drain due webhook posts, then arm a one-shot for the soonest pending item.
+     * Nothing is scheduled when the queue is empty, so a quiet phone does not wake for retries.
+     */
     fun kick() {
-        io.execute {
-            for (item in queue.due()) {
-                if (post(item.body)) queue.markOk(item.id) else queue.markFailed(item.id)
-            }
+        scheduleDrain(0)
+    }
+
+    private fun scheduleDrain(delayMs: Long) {
+        val delay = delayMs.coerceAtLeast(0)
+        synchronized(deliveryLock) {
+            val at = System.currentTimeMillis() + delay
+            if (deliveryPending && at >= deliveryAt) return
+            delivery?.cancel(false)
+            deliveryAt = at
+            deliveryPending = true
+            delivery = io.schedule({
+                synchronized(deliveryLock) {
+                    delivery = null
+                    deliveryAt = Long.MAX_VALUE
+                    deliveryPending = false
+                }
+                drain()
+            }, delay, TimeUnit.MILLISECONDS)
         }
+    }
+
+    private fun drain() {
+        for (item in queue.due()) {
+            if (post(item.body)) queue.markOk(item.id) else queue.markFailed(item.id)
+        }
+        val wait = queue.nextDelayMs()
+        if (wait != null) scheduleDrain(wait)
     }
 
     private fun post(body: String): Boolean {

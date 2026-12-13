@@ -77,6 +77,13 @@ class RetryQueue(
         return items.filter { it.nextAt <= now }
     }
 
+    /** Milliseconds until the soonest pending item, or null when the queue is empty. */
+    @Synchronized
+    fun nextDelayMs(): Long? {
+        val next = items.minOfOrNull { it.nextAt } ?: return null
+        return (next - clock()).coerceAtLeast(0)
+    }
+
     @Synchronized
     fun size(): Int = items.size
 

@@ -109,6 +109,9 @@ class CommandLoopTest {
         now: () -> Long = { 5_000_000L },
         random: () -> Double = { 0.0 },
         screen: ScreenProbe = ScreenProbe { ScreenSnapshot(true, false) },
+        idleGapMs: Long = 0,
+        pollAllowed: () -> Boolean = { true },
+        awaitPollAllowed: () -> Unit = {},
     ): CommandLoop {
         return CommandLoop(
             baseUrl,
@@ -120,6 +123,9 @@ class CommandLoopTest {
             sleep,
             random,
             pollWaitS,
+            idleGapMs,
+            pollAllowed,
+            awaitPollAllowed,
         )
     }
 
@@ -454,6 +460,104 @@ class CommandLoopTest {
             assertEquals(0, transport.calls.size)
             assertTrue(fake.calls.isEmpty())
         }
+    }
+
+    @Test fun emptyRelayUrlDoesNotSpin() {
+        val sleeps = mutableListOf<Long>()
+        val transport = ScriptTransport()
+        loop(Fake(), transport, baseUrl = { "" }, sleep = { sleeps += it }).run()
+        assertTrue(sleeps.isEmpty())
+        assertEquals(0, transport.calls.size)
+    }
+
+    @Test fun emptyPollLeavesAGapBeforeTheNextSocket() {
+        val transport = ScriptTransport()
+        var polls = 0
+        transport.onRequest = { _, _, _ ->
+            polls += 1
+            TransportResponse(200, """{"v":1,"command":null}""")
+        }
+        val sleeps = mutableListOf<Long>()
+        lateinit var running: CommandLoop
+        running = loop(
+            Fake(),
+            transport,
+            sleep = { ms ->
+                sleeps += ms
+                running.requestStop()
+            },
+            idleGapMs = CommandPollPolicy.IDLE_GAP_MS,
+        )
+        running.run()
+        assertEquals(1, polls)
+        assertEquals(listOf(CommandPollPolicy.IDLE_GAP_MS), sleeps)
+    }
+
+    @Test fun aCommandIsFollowedImmediatelyByTheNextPoll() {
+        val transport = ScriptTransport()
+        var polls = 0
+        transport.onRequest = { method, _, _ ->
+            if (method == "GET") {
+                polls += 1
+                val body = if (polls == 1) {
+                    polled("cmd-send-0001", "POST", "/send_to_contact", "{}", """{"contact":"15550001111","text":"hello"}""")
+                } else {
+                    """{"v":1,"command":null}"""
+                }
+                TransportResponse(200, body)
+            } else {
+                TransportResponse(200, """{"v":1,"state":"done","duplicate":false}""")
+            }
+        }
+        val sleeps = mutableListOf<Long>()
+        lateinit var running: CommandLoop
+        running = loop(
+            Fake(),
+            transport,
+            sleep = { ms ->
+                sleeps += ms
+                running.requestStop()
+            },
+            idleGapMs = CommandPollPolicy.IDLE_GAP_MS,
+        )
+        running.run()
+        assertEquals(2, polls)
+        assertEquals(listOf(CommandPollPolicy.IDLE_GAP_MS), sleeps)
+    }
+
+    @Test fun screenOffPostsUnackedAndDoesNotPoll() {
+        val journal = CommandJournal(MemoryJournalStore(), { 0L })
+        journal.begin("cmd-send-0001", "abc")
+        journal.finish("cmd-send-0001", 200, """{"ok":true}""")
+        val transport = ScriptTransport()
+        transport.onRequest = { method, _, _ ->
+            if (method == "GET") error("polled while the screen is off")
+            TransportResponse(200, """{"v":1,"ok":true}""")
+        }
+        var parks = 0
+        lateinit var running: CommandLoop
+        running = loop(
+            Fake(),
+            transport,
+            journal = journal,
+            pollAllowed = { false },
+            awaitPollAllowed = {
+                parks += 1
+                assertTrue(transport.calls.none { it.first == "GET" })
+                assertEquals("POST", transport.calls.single().first)
+                running.requestStop()
+            },
+        )
+        running.run()
+        assertEquals(1, parks)
+        assertTrue(journal.unacked().isEmpty())
+    }
+
+    @Test fun pollStaysOffWhileAsleepOrDozing() {
+        assertFalse(CommandPollPolicy.allows(interactive = false, deviceIdle = false))
+        assertFalse(CommandPollPolicy.allows(interactive = true, deviceIdle = true))
+        assertFalse(CommandPollPolicy.allows(interactive = false, deviceIdle = true))
+        assertTrue(CommandPollPolicy.allows(interactive = true, deviceIdle = false))
     }
 
     @Test fun relayPostsReadChatThroughTheRouter() {

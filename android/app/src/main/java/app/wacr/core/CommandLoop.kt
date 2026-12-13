@@ -28,9 +28,18 @@ object RelayUrl {
 }
 
 /**
- * Dials the relay, then runs each command through [router].handle. Never calls [Backend] itself
- * and never reads a token out of the relay payload.
+ * The relay server clamps `wait` at 25s, so a back-to-back long-poll never lets the radio idle.
+ * [CommandPollPolicy] is the phone-side gap: no socket when the relay URL is empty, no long-poll
+ * while the screen is off or the device is in Doze, and a quiet gap after an empty poll.
+ * Unacked results are still posted. This class never calls [Backend] itself and never reads a
+ * token out of the relay payload.
  */
+object CommandPollPolicy {
+    const val IDLE_GAP_MS = 30_000L
+
+    fun allows(interactive: Boolean, deviceIdle: Boolean): Boolean = interactive && !deviceIdle
+}
+
 class CommandLoop(
     private val baseUrl: () -> String,
     private val token: () -> String,
@@ -41,31 +50,58 @@ class CommandLoop(
     private val sleep: (Long) -> Unit,
     private val random: () -> Double,
     private val pollWaitS: Int = 25,
+    private val idleGapMs: Long = 0,
+    private val pollAllowed: () -> Boolean = { true },
+    private val awaitPollAllowed: () -> Unit = {},
+    private val onStop: () -> Unit = {},
+    private val onWake: () -> Unit = {},
 ) {
     @Volatile private var stop = false
     private var lastFailed = false
     private var lastIdle = false
+    private var lastEmptyPoll = false
 
     fun requestStop() {
         stop = true
         transport.closeActive()
+        onStop()
+    }
+
+    /** Unblock a long-poll or a screen-off park so [run] can see a cleared relay URL and exit. */
+    fun nudge() {
+        transport.closeActive()
+        onWake()
     }
 
     fun run() {
         var streak = 0
         while (!stop) {
             try {
+                if (relayUrl().isEmpty()) {
+                    onStatus("")
+                    return
+                }
+                if (!pollAllowed()) {
+                    flushUnacked()
+                    if (stop || relayUrl().isEmpty()) return
+                    awaitPollAllowed()
+                    continue
+                }
                 lastFailed = false
                 lastIdle = false
+                lastEmptyPoll = false
                 runOnce()
                 if (stop) break
+                if (lastIdle) return
                 when {
-                    lastIdle -> Unit
                     lastFailed -> {
                         sleep(backoffMs(streak))
                         streak += 1
                     }
-                    else -> streak = 0
+                    else -> {
+                        streak = 0
+                        if (lastEmptyPoll && idleGapMs > 0) sleep(idleGapMs)
+                    }
                 }
             } catch (e: Exception) {
                 onStatus(e.javaClass.simpleName)
@@ -78,21 +114,30 @@ class CommandLoop(
 
     fun runOnce() {
         if (stop) return
-        val url = RelayUrl.normalize(baseUrl())
-        if (url.isEmpty()) {
+        if (relayUrl().isEmpty()) {
             onStatus("")
             lastIdle = true
-            sleep(EMPTY_URL_SLEEP_MS)
             return
         }
+        val auth = "Bearer " + token()
+        flushUnacked()
+        if (stop) return
+        val cmd = poll(auth)
+        if (cmd == null) {
+            if (!lastFailed) lastEmptyPoll = true
+            return
+        }
+        execute(auth, cmd)
+    }
+
+    private fun relayUrl(): String = RelayUrl.normalize(baseUrl())
+
+    private fun flushUnacked() {
         val auth = "Bearer " + token()
         for (row in journal.unacked()) {
             if (stop) return
             postResult(auth, row)
         }
-        if (stop) return
-        val cmd = poll(auth) ?: return
-        execute(auth, cmd)
     }
 
     private fun execute(auth: String, cmd: Inbound) {
@@ -305,7 +350,6 @@ class CommandLoop(
     private companion object {
         const val CONNECT_MS = 10_000
         const val RESULT_READ_MS = 20_000
-        const val EMPTY_URL_SLEEP_MS = 5_000L
         const val RELAY_RESULT_MAX = 2 * 1024 * 1024
     }
 }

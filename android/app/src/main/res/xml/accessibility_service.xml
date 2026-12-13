@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Snapshots are taken only when a command asks. typeWindowContentChanged is not subscribed:
+  it fires for every frame while WhatsApp is open and the handler does nothing with it.
+  packageNames keeps the same filter for every other app. The voice-note share sheet clears
+  it for that call only. notificationTimeout is high because no event is read.
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:packageNames="com.whatsapp,com.whatsapp.w4b"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:description="@string/a11y_description"
-    android:notificationTimeout="200" />
+    android:notificationTimeout="10000" />

@@ -5,27 +5,30 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentName
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.service.notification.NotificationListenerService
+import android.os.PowerManager
 import android.util.Log
 import app.wacr.core.CommandJournal
 import app.wacr.core.CommandLoop
+import app.wacr.core.CommandPollPolicy
 import app.wacr.core.FileJournalStore
 import app.wacr.core.HttpCommandTransport
+import app.wacr.core.RelayUrl
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 
-/** Keeps the process alive: local API, webhook queue drain, and a watchdog that rebinds a killed listener. */
+/**
+ * Keeps the process alive for the local API. Webhook retries are armed only when the queue has a
+ * pending post. The notification listener rebinds from [WaNotificationListener.onListenerDisconnected],
+ * not from a timer. The command thread starts only when a relay URL is set.
+ */
 class RelayService : Service() {
     private var server: ApiServer? = null
-    private var timer: ScheduledExecutorService? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,25 +36,13 @@ class RelayService : Service() {
         startInForeground()
         if (intent?.action == ACTION_RESTART) stopServer()
         startServer()
-        if (timer == null) {
-            timer = Executors.newSingleThreadScheduledExecutor().also {
-                it.scheduleWithFixedDelay({ tick() }, 5, 30, TimeUnit.SECONDS)
-            }
+        try {
+            Relay.get(this).kick()
+        } catch (e: Exception) {
+            Log.w(Relay.TAG, "webhook drain", e)
         }
         startCommandLoop()
         return START_STICKY
-    }
-
-    private fun tick() {
-        val r = Relay.get(this)
-        try {
-            r.kick()
-            if (!r.listenerConnected && AndroidBackend.notificationAccess(this)) {
-                NotificationListenerService.requestRebind(ComponentName(this, WaNotificationListener::class.java))
-            }
-        } catch (e: Exception) {
-            Log.w(Relay.TAG, "watchdog", e)
-        }
     }
 
     private fun startServer() {
@@ -74,15 +65,18 @@ class RelayService : Service() {
     override fun onDestroy() {
         commandLoop?.requestStop()
         stopServer()
-        timer?.shutdownNow()
-        timer = null
         super.onDestroy()
     }
 
     private fun startCommandLoop() {
         synchronized(RelayService::class.java) {
-            if (commandThread?.isAlive == true) return
             val r = Relay.get(this)
+            if (RelayUrl.normalize(r.config.relayUrl).isEmpty()) {
+                commandLoop?.nudge()
+                return
+            }
+            if (commandThread?.isAlive == true) return
+            val gate = CommandPollGate(this)
             val loop = CommandLoop(
                 baseUrl = { r.config.relayUrl },
                 token = { r.config.token },
@@ -92,6 +86,11 @@ class RelayService : Service() {
                 onStatus = { commandStatus = it },
                 sleep = { Thread.sleep(it) },
                 random = { Math.random() },
+                idleGapMs = CommandPollPolicy.IDLE_GAP_MS,
+                pollAllowed = { gate.allows() },
+                awaitPollAllowed = { gate.park() },
+                onStop = { gate.release() },
+                onWake = { gate.nudge() },
             )
             commandLoop = loop
             commandThread = Thread({ loop.run() }, "wacr-commands").apply {
@@ -134,5 +133,63 @@ class RelayService : Service() {
             if (restart) i.action = ACTION_RESTART
             ctx.startForegroundService(i)
         }
+    }
+}
+
+/**
+ * Blocks the command thread while the screen is off or the device is in Doze.
+ * Wakes on screen-on, leaving idle, [nudge], or [release]. No periodic timer.
+ */
+internal class CommandPollGate(private val ctx: Context) {
+    private val lock = Object()
+    @Volatile private var released = false
+    @Volatile private var nudged = false
+
+    fun allows(): Boolean {
+        val pm = ctx.getSystemService(PowerManager::class.java) ?: return true
+        return CommandPollPolicy.allows(pm.isInteractive, pm.isDeviceIdleMode)
+    }
+
+    fun release() {
+        released = true
+        wake()
+    }
+
+    fun nudge() {
+        synchronized(lock) {
+            nudged = true
+            lock.notifyAll()
+        }
+    }
+
+    fun park() {
+        if (released || allows()) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) = wake()
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            ctx.registerReceiver(receiver, filter)
+        }
+        try {
+            synchronized(lock) {
+                while (!released && !allows() && !nudged) lock.wait()
+                nudged = false
+            }
+        } finally {
+            try {
+                ctx.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun wake() {
+        synchronized(lock) { lock.notifyAll() }
     }
 }

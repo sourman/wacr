@@ -140,7 +140,9 @@ was started but never arrived is `timeout`.
 
 ## Command relay
 
-An empty command relay URL turns the dial-out loop off: it does not open a socket. The local API above is unchanged.
+An empty command relay URL turns the dial-out loop off: the command thread is not started, and a running one exits without a timer. The local API above is unchanged.
+
+When a URL is set, the phone long-polls `GET /v1/commands/poll?wait=25` only while the screen is on and the device is not in Doze. `relay.py` clamps `wait` at 25 seconds, so the phone cannot hold one poll open longer than that. After an empty poll it waits 30 seconds before opening the next socket, which lets the radio idle. A command is followed by the next poll immediately. While the screen is off or the device is idle, pending command results are still posted, and the thread then waits on screen-on / leave-Doze instead of polling. A quick reply sent through the relay waits until then; `POST /reply` on the local API does not.
 
 Run `relay.py` (repo root) with the token the app shows:
 
@@ -200,7 +202,8 @@ Regenerating the API token does not update a relay that is already running; poll
 - The screen must be on and unlocked for anything that opens WhatsApp. A locked or asleep phone returns
   `screen_locked` or `screen_off` immediately.
 - The `jid` extra for PDFs is undocumented WhatsApp behaviour and may stop working.
-- Android may still kill the listener on aggressive OEM builds. A watchdog asks for a rebind every 30 s.
+- Android may still kill the listener on aggressive OEM builds. It asks to be rebound from `onListenerDisconnected`. There is no rebind timer. A webhook that fails is retried on the queue's own backoff, and only while something is still queued.
+- On MIUI, set **Settings → Apps → wacr → Battery → No restrictions**. Restrict background activity makes the foreground service restart in a loop. After installing this build, turn the accessibility service off and on once so the system drops the old event subscription. Leave the ongoing notification. Tailscale is a separate process.
 
 ## Layout
 
