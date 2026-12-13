@@ -1,6 +1,5 @@
 package app.wacr.android
 
-import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -9,7 +8,7 @@ import app.wacr.core.WA_PKGS
 class WaNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         val r = Relay.get(this)
-        r.listenerConnected = true
+        r.noteListenerConnected()
         // Record what is already in the shade as seen, so a reconnect does not replay old messages.
         try {
             activeNotifications?.filter { it.packageName in WA_PKGS }?.forEach { sbn ->
@@ -21,8 +20,7 @@ class WaNotificationListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        Relay.get(this).listenerConnected = false
-        requestRebind(ComponentName(this, WaNotificationListener::class.java))
+        Relay.get(this).noteListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {

@@ -3,7 +3,12 @@ package app.wacr.android
 import app.wacr.core.ApiRouter
 import fi.iki.elonen.NanoHTTPD
 
-/** NanoHTTPD adapter: reads the raw body and hands everything to the pure ApiRouter. */
+/**
+ * NanoHTTPD adapter: reads the raw body and hands everything to the pure ApiRouter.
+ * The listener thread blocks in ServerSocket.accept while idle. The timeout passed to
+ * [start] is the accepted socket's read timeout, not an accept poll. A request gets one
+ * short-lived handler thread, which exits when the response is sent.
+ */
 class ApiServer(host: String, port: Int, private val router: ApiRouter) : NanoHTTPD(host, port) {
     override fun serve(session: IHTTPSession): Response {
         val len = session.headers["content-length"]?.toLongOrNull() ?: 0L

@@ -7,7 +7,9 @@ root**. It is the on-phone twin of the adb tools in the parent folder: same comm
   notifications, drops repeats, and POSTs them to your webhook in the wacdp daemon shape
   (`{"event":"unread","chats":[{"who","preview","unread","muted","number","jid"}]}`).
   `number` (digits) and `jid` are null when that notification did not carry them. Posts sit in a small on-disk
-  queue and are retried with backoff (15 s doubling, max 1 h, 30 attempts, 500 items).
+  queue and are retried with backoff (15 s doubling, max 1 h, 30 attempts, 500 items). A burst is held
+  for 500 ms and sent as one `unread` event (same chat objects) on a single HTTP client. An empty queue
+  schedules nothing.
 - **Quick reply:** through the notification's own reply box (RemoteInput), like a smartwatch does.
 - **Outbound:** an `AccessibilityService` opens a chat with `whatsapp://send?phone=…&text=…`, taps Send,
   and reads the sent / delivered / read tick from `com.whatsapp:id/status`. PDFs go through
@@ -140,9 +142,11 @@ was started but never arrived is `timeout`.
   `PowerManager.isInteractive` is false (`screen_off`) or `KeyguardManager.isKeyguardLocked` is true
   (`screen_locked`). wacr posts a high-priority notification on the channel **wacr needs unlock**
   (`VISIBILITY_PUBLIC`, so it shows on the lock screen): "wacr needs the phone unlocked to send 1555…".
-  A full-screen intent turns the screen on when the system allows it. The call then waits for
-  `ACTION_USER_PRESENT` or for the keyguard to clear, up to `wait_unlock` seconds (default 60, range
-  0–120). `wait_unlock=0` fails immediately, which is what a launching `/scrape_chat_list` always does.
+  A full-screen intent turns the screen on when the system allows it. The call then parks until
+  `ACTION_SCREEN_ON`, `ACTION_USER_PRESENT`, `ACTION_USER_UNLOCKED`, a display change, or (Android 13+)
+  a keyguard callback, and rechecks the screen. It does not poll. The wait is at most `wait_unlock`
+  seconds (default 60, range 0–120). `wait_unlock=0` fails immediately, which is what a launching
+  `/scrape_chat_list` always does.
   Nothing is opened during the wait. When the phone is usable the action continues. On timeout the same
   409 is returned with `waited_s`. If WhatsApp still never comes to the foreground once the phone is
   already unlocked, the error is `background_start_blocked` and wacr does not keep waiting.
@@ -172,7 +176,9 @@ was started but never arrived is `timeout`.
 - A locked or asleep phone does not open WhatsApp until it is unlocked, or until `wait_unlock` expires
   (`screen_locked` / `screen_off`, with `waited_s`). `wait_unlock=0` skips the prompt.
 - The `jid` extra for PDFs is undocumented WhatsApp behaviour and may stop working.
-- Android may still kill the listener on aggressive OEM builds. A watchdog asks for a rebind every 30 s.
+- Android may still kill the listener on aggressive OEM builds. On disconnect, wacr rebinds at once
+  and then with exponential backoff (30 s, doubling, cap 15 min). While the listener is connected and
+  the webhook queue is empty, nothing is scheduled.
 
 ## Layout
 
@@ -185,5 +191,19 @@ was started but never arrived is `timeout`.
 
 Message actions and `/voice_note` need the accessibility service flag canPerformGestures (long-press and
 position taps). It is declared in the service config and only used when the API asks, never in the background.
-The service is not limited to the WhatsApp package, so it can see the share sheet; it still refuses to tap
-any other app except the wacr target of that sheet.
+Events are limited to `com.whatsapp` and `com.whatsapp.w4b`, and only window-state changes (not
+content changes), with a 10 s notification timeout. The service does not act on those events.
+During `/voice_note`, the package filter is widened only while the share sheet is open, then put back,
+so the sheet can still be read. Position taps stay inside WhatsApp except the one tap on the wacr row
+of that sheet.
+
+## Battery
+
+The relay is a foreground service so the phone does not kill the local API. It does not hold a wake
+lock, a wifi lock, or a repeating alarm. On a Xiaomi phone, set wacr's battery saver to **No restrictions**
+(Settings → Apps → wacr → Battery). The in-app button opens Android's battery-optimisation list.
+**Restrict background** makes MIUI kill the service and `START_STICKY` brings it back in a loop, which
+shows up as heavy use. Leave the ongoing "wacr relay running" notification in place. After installing
+this build, toggle the accessibility service off and on once if the battery graph does not fall on the
+next charge: some MIUI builds keep the previous event subscription until the service is toggled.
+Battery stats are cumulative until the next full charge. Tailscale's VPN is a separate process.

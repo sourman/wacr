@@ -77,30 +77,58 @@ class RetryQueue(
         return items.filter { it.nextAt <= now }
     }
 
+    /** Milliseconds until the earliest item, or null when the queue is empty. Never negative. */
+    @Synchronized
+    fun nextDelayMs(): Long? {
+        val next = items.minOfOrNull { it.nextAt } ?: return null
+        return (next - clock()).coerceAtLeast(0)
+    }
+
     @Synchronized
     fun size(): Int = items.size
 
     @Synchronized
-    fun markOk(id: String) {
-        items.removeAll { it.id == id }
-        store.save(items)
+    fun markOk(id: String) = markOkAll(listOf(id))
+
+    /** One save for the whole group. Ids that are already gone are ignored. */
+    @Synchronized
+    fun markOkAll(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val drop = ids.toHashSet()
+        val before = items.size
+        items.removeAll { it.id in drop }
+        if (items.size != before) store.save(items)
     }
 
     /** Returns false when the item was dropped for too many attempts. */
     @Synchronized
     fun markFailed(id: String): Boolean {
-        val i = items.indexOfFirst { it.id == id }
-        if (i < 0) return false
-        val old = items[i]
-        val attempts = old.attempts + 1
-        if (attempts >= maxAttempts) {
-            items.removeAt(i)
-            store.save(items)
-            return false
+        val before = items.any { it.id == id }
+        markFailedAll(listOf(id))
+        return before && items.any { it.id == id }
+    }
+
+    /**
+     * One save for the whole group. Each id keeps its own attempt count and backoff.
+     * An id that reaches [maxAttempts] is dropped.
+     */
+    @Synchronized
+    fun markFailedAll(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val now = clock()
+        var changed = false
+        val drop = HashSet<String>()
+        for (id in ids) {
+            val i = items.indexOfFirst { it.id == id }
+            if (i < 0) continue
+            changed = true
+            val old = items[i]
+            val attempts = old.attempts + 1
+            if (attempts >= maxAttempts) drop.add(id)
+            else items[i] = old.copy(attempts = attempts, nextAt = now + backoff(attempts))
         }
-        items[i] = old.copy(attempts = attempts, nextAt = clock() + backoff(attempts))
-        store.save(items)
-        return true
+        if (drop.isNotEmpty()) items.removeAll { it.id in drop }
+        if (changed) store.save(items)
     }
 
     fun backoff(attempts: Int): Long {

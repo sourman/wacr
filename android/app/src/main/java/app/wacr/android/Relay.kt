@@ -1,12 +1,15 @@
 package app.wacr.android
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.Context
+import android.service.notification.NotificationListenerService
 import android.util.Log
 import app.wacr.core.ApiRouter
 import app.wacr.core.ChatUpdate
 import app.wacr.core.Deduper
 import app.wacr.core.FileQueueStore
+import app.wacr.core.ListenerReconnect
 import app.wacr.core.NotificationParser
 import app.wacr.core.Payload
 import app.wacr.core.RateLimiter
@@ -14,11 +17,18 @@ import app.wacr.core.RateState
 import app.wacr.core.RateStore
 import app.wacr.core.RawNotification
 import app.wacr.core.RetryQueue
+import app.wacr.core.WakePlan
+import app.wacr.core.WebhookDrain
+import app.wacr.core.WebhookTiming
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /** Process-wide state: inbound pipeline (notification -> dedupe -> queue -> webhook) and the API router. */
 class Relay private constructor(private val app: Context) {
@@ -34,7 +44,30 @@ class Relay private constructor(private val app: Context) {
         { config.token }, backend, guard, limiter, { config.allowedTargets }, screen,
         unlock = AndroidUnlockWaiter(app, screen),
     )
-    private val io = Executors.newSingleThreadExecutor()
+
+    /** One thread for posts, seen-file flushes, and listener rebind. Idle, it waits on its queue. */
+    private val delivery = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "wacr-delivery").apply { isDaemon = true }
+    }
+    private val deliveryLock = Any()
+    private var drainTask: ScheduledFuture<*>? = null
+    private var seenTask: ScheduledFuture<*>? = null
+    private var rebindTask: ScheduledFuture<*>? = null
+    private var rebindAttempt = 0
+    private val seenLock = Any()
+    private var seenGeneration = 0
+    private var flushedGeneration = 0
+    private val wake = WakePlan()
+
+    /** One client for every webhook post. Its pool stays idle between calls. */
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+    private val jsonType = "application/json".toMediaType()
 
     @Volatile var listenerConnected = false
     @Volatile var lastWebhookStatus: String = "never"
@@ -42,6 +75,15 @@ class Relay private constructor(private val app: Context) {
 
     private val recent = LinkedHashMap<String, ChatUpdate>()
     private val replies = LinkedHashMap<String, Notification.Action>()
+
+    init {
+        // A process restart must still deliver what was already queued. An empty queue schedules nothing.
+        queue.nextDelayMs()?.let { delay ->
+            synchronized(deliveryLock) {
+                drainTask = delivery.schedule(::drain, delay, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
 
     /** Called by the listener for each posted notification. seed=true records without posting. */
     fun onNotification(raw: RawNotification, reply: Notification.Action?, seed: Boolean = false) {
@@ -56,9 +98,11 @@ class Relay private constructor(private val app: Context) {
             }
         }
         val fresh = deduper.fresh(upd) ?: return
-        saveSeen()
-        if (seed || Payload.isDenied(fresh.who, config.denylist)) return
-        if (config.webhookUrl.isEmpty()) return
+        noteSeen()
+        if (seed || Payload.isDenied(fresh.who, config.denylist) || config.webhookUrl.isEmpty()) {
+            scheduleSeenFlush()
+            return
+        }
         queue.enqueue(Payload.unread(listOf(fresh)).toString())
         kick()
     }
@@ -71,12 +115,58 @@ class Relay private constructor(private val app: Context) {
     fun recentChats(): List<ChatUpdate> = synchronized(this) { recent.values.toList().reversed() }
     fun replyFor(key: String): Notification.Action? = synchronized(this) { replies[key] }
 
-    /** Drain due webhook posts on the io thread. */
+    fun noteListenerConnected() {
+        listenerConnected = true
+        synchronized(deliveryLock) {
+            rebindAttempt = 0
+            rebindTask?.cancel(false)
+            rebindTask = null
+        }
+    }
+
+    /** Immediate rebind, then checks with exponential backoff only while still disconnected. */
+    fun noteListenerDisconnected() {
+        listenerConnected = false
+        rebindNow()
+        armRebind()
+    }
+
+    /**
+     * Backstop for a listener that died without a callback. No-op while connected or while a
+     * backoff is already armed. The first check is [ListenerReconnect.BASE_MS], not a fixed poll.
+     */
+    fun ensureListenerWatch() {
+        if (listenerConnected) return
+        if (!AndroidBackend.notificationAccess(app)) return
+        synchronized(deliveryLock) {
+            if (rebindTask?.isDone == false) return
+            armRebindLocked()
+        }
+    }
+
+    /** Coalesce a burst, then post on the delivery thread. */
     fun kick() {
-        io.execute {
-            for (item in queue.due()) {
-                if (post(item.body)) queue.markOk(item.id) else queue.markFailed(item.id)
-            }
+        synchronized(deliveryLock) {
+            val pending = drainTask?.takeIf { !it.isDone }?.getDelay(TimeUnit.MILLISECONDS)
+            val delay = wake.decide(pending, WebhookTiming.BURST_MS, trailing = true) ?: return
+            drainTask?.cancel(false)
+            drainTask = delivery.schedule(::drain, delay, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun drain() {
+        synchronized(deliveryLock) { drainTask = null }
+        val retryIn = try {
+            WebhookDrain(queue, ::post).drain()
+        } catch (e: Exception) {
+            Log.w(TAG, "webhook drain", e)
+            queue.nextDelayMs()
+        }
+        flushSeen()
+        if (retryIn == null) return
+        synchronized(deliveryLock) {
+            if (drainTask != null) return
+            drainTask = delivery.schedule(::drain, retryIn, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -92,21 +182,18 @@ class Relay private constructor(private val app: Context) {
             return false
         }
         return try {
-            val c = URL(url).openConnection() as HttpURLConnection
-            c.requestMethod = "POST"
-            c.connectTimeout = 8000
-            c.readTimeout = 8000
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("Authorization", "Bearer $key")
-            c.setRequestProperty("X-Automation-Key", key)
-            c.setRequestProperty("User-Agent", "gate-wa-listen/1.0 (wacr-android)")
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = c.responseCode
-            c.disconnect()
-            lastWebhookStatus = "HTTP $code"
-            lastWebhookAt = System.currentTimeMillis()
-            code in 200..299
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $key")
+                .header("X-Automation-Key", key)
+                .header("User-Agent", "gate-wa-listen/1.0 (wacr-android)")
+                .post(body.toRequestBody(jsonType))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                lastWebhookStatus = "HTTP ${resp.code}"
+                lastWebhookAt = System.currentTimeMillis()
+                resp.code in 200..299
+            }
         } catch (e: Exception) {
             lastWebhookStatus = "fail: ${e.javaClass.simpleName}"
             Log.w(TAG, "webhook post failed", e)
@@ -114,19 +201,71 @@ class Relay private constructor(private val app: Context) {
         }
     }
 
+    private fun noteSeen() {
+        synchronized(seenLock) { seenGeneration++ }
+    }
+
+    private fun scheduleSeenFlush() {
+        synchronized(deliveryLock) {
+            val existing = seenTask
+            if (existing != null && !existing.isDone) return
+            seenTask = delivery.schedule(::flushSeen, WebhookTiming.SEEN_FLUSH_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Rewrite seen.json at most once per burst. The in-memory deduper is the live copy. */
+    private fun flushSeen() {
+        val gen: Int
+        val text: String
+        synchronized(seenLock) {
+            gen = seenGeneration
+            if (gen == flushedGeneration) return
+            text = JSONArray(deduper.snapshot()).toString()
+        }
+        try {
+            seenFile.writeText(text)
+        } catch (e: Exception) {
+            Log.w(TAG, "save seen failed", e)
+            scheduleSeenFlush()
+            return
+        }
+        val more = synchronized(seenLock) {
+            if (seenGeneration == gen) flushedGeneration = gen
+            seenGeneration != flushedGeneration
+        }
+        if (more) scheduleSeenFlush()
+    }
+
+    private fun rebindNow() {
+        try {
+            NotificationListenerService.requestRebind(ComponentName(app, WaNotificationListener::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "listener rebind", e)
+        }
+    }
+
+    private fun armRebind() {
+        synchronized(deliveryLock) { armRebindLocked() }
+    }
+
+    private fun armRebindLocked() {
+        if (listenerConnected) return
+        rebindTask?.cancel(false)
+        val delay = ListenerReconnect.delayMs(rebindAttempt)
+        rebindAttempt++
+        rebindTask = delivery.schedule({
+            if (listenerConnected) return@schedule
+            if (!AndroidBackend.notificationAccess(app)) return@schedule
+            rebindNow()
+            if (!listenerConnected) armRebind()
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
     private fun loadSeen(): List<String> = try {
         val a = JSONArray(seenFile.readText())
         (0 until a.length()).map { a.getString(it) }
     } catch (_: Exception) {
         emptyList()
-    }
-
-    private fun saveSeen() {
-        try {
-            seenFile.writeText(JSONArray(deduper.snapshot()).toString())
-        } catch (e: Exception) {
-            Log.w(TAG, "save seen failed", e)
-        }
     }
 
     private class PrefsRateStore(ctx: Context) : RateStore {

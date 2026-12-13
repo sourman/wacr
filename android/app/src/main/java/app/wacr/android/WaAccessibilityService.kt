@@ -1,6 +1,7 @@
 package app.wacr.android
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import java.util.concurrent.CountDownLatch
@@ -20,6 +21,32 @@ import app.wacr.core.WA_PKGS
 class WaAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
+        limitToWhatsApp()
+    }
+
+    /**
+     * Idle filter: window-state events for WhatsApp only, coalesced to 10s.
+     * Content-change events are not requested, so other apps' frames are not delivered here.
+     */
+    fun limitToWhatsApp() = applyFilter(shareSheet = false)
+
+    /**
+     * The share sheet belongs to another package. Widen for the voice-note call already in
+     * progress, then [limitToWhatsApp]. Still window-state only, so this does not subscribe
+     * to content changes.
+     */
+    fun includeShareSheet() = applyFilter(shareSheet = true)
+
+    private fun applyFilter(shareSheet: Boolean) {
+        val info = serviceInfo ?: return
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        info.packageNames = if (shareSheet) null else WA_PKGS.toTypedArray()
+        info.notificationTimeout = 10_000
+        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        val keep = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        info.flags = (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()) or keep
+        serviceInfo = info
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}

@@ -5,22 +5,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.service.notification.NotificationListenerService
 import android.util.Log
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 
-/** Keeps the process alive: local API, webhook queue drain, and a watchdog that rebinds a killed listener. */
+/**
+ * Keeps the process alive for the local API. The foreground notification is posted once and not
+ * updated on a timer. Webhook retries and listener rebind are scheduled only when there is work.
+ */
 class RelayService : Service() {
     private var server: ApiServer? = null
-    private var timer: ScheduledExecutorService? = null
+    private var inForeground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -28,30 +26,15 @@ class RelayService : Service() {
         startInForeground()
         if (intent?.action == ACTION_RESTART) stopServer()
         startServer()
-        if (timer == null) {
-            timer = Executors.newSingleThreadScheduledExecutor().also {
-                it.scheduleWithFixedDelay({ tick() }, 5, 30, TimeUnit.SECONDS)
-            }
-        }
+        Relay.get(this).ensureListenerWatch()
         return START_STICKY
-    }
-
-    private fun tick() {
-        val r = Relay.get(this)
-        try {
-            r.kick()
-            if (!r.listenerConnected && AndroidBackend.notificationAccess(this)) {
-                NotificationListenerService.requestRebind(ComponentName(this, WaNotificationListener::class.java))
-            }
-        } catch (e: Exception) {
-            Log.w(Relay.TAG, "watchdog", e)
-        }
     }
 
     private fun startServer() {
         if (server?.isAlive == true) return
         val r = Relay.get(this)
         try {
+            // 30s is the accepted socket's read timeout. accept() itself blocks.
             server = ApiServer(r.config.bindHost, r.config.port, r.router).also { it.start(30_000, false) }
             lastServerError = null
         } catch (e: Exception) {
@@ -67,12 +50,11 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         stopServer()
-        timer?.shutdownNow()
-        timer = null
         super.onDestroy()
     }
 
     private fun startInForeground() {
+        if (inForeground) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "wacr relay", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
@@ -90,6 +72,7 @@ class RelayService : Service() {
         } else {
             startForeground(1, n)
         }
+        inForeground = true
     }
 
     companion object {

@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Idle cost is dominated by which events the framework generates for this service.
+  typeWindowContentChanged with no package filter makes the system build a tree for every
+  app on every frame and attribute that CPU to wacr. Events are limited to WhatsApp window
+  transitions. A voice-note call widens the filter only while the share sheet is up.
+  The service does not act on events; it reads the tree when the local API asks.
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:packageNames="com.whatsapp,com.whatsapp.w4b"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:description="@string/a11y_description"
-    android:notificationTimeout="200" />
+    android:notificationTimeout="10000" />
