@@ -15,7 +15,10 @@ object Payload {
                     .put("unread", c.unread)
                     .put("muted", false)
                     .put("number", c.number ?: JSONObject.NULL)
-                    .put("jid", c.jid ?: JSONObject.NULL),
+                    .put("jid", c.jid ?: JSONObject.NULL)
+                    // Only inbound lines are ever posted (Deduper drops the user's own), so from_me is always false here.
+                    .put("from_me", c.lastFromMe)
+                    .put("sender", c.lastSender),
             )
         }
         return JSONObject().put("event", "unread").put("chats", arr)
@@ -37,10 +40,14 @@ object Payload {
         .put("can_reply", c.canReply)
         .put("number", c.number ?: JSONObject.NULL)
         .put("jid", c.jid ?: JSONObject.NULL)
+        .put("from_me", c.lastFromMe)
+        .put("sender", c.lastSender)
         .put(
             "messages",
             JSONArray().apply {
-                c.messages.forEach { put(JSONObject().put("sender", it.sender).put("text", it.text).put("time", it.time)) }
+                c.messages.forEach {
+                    put(JSONObject().put("sender", it.sender).put("text", it.text).put("time", it.time).put("from_me", it.fromMe))
+                }
             },
         )
 

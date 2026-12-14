@@ -18,10 +18,19 @@ class Deduper(private val capacity: Int = 2000, initial: Collection<String> = em
             val fp = "${update.pkg}|${update.chatKey}|${update.lastTime}|${update.preview}"
             return if (remember(fp)) update else null
         }
-        if (news.isEmpty()) return null
-        val last = news.last()
+        // Lines the user wrote are remembered above so they never come back, but never reported as inbound.
+        val inbound = news.filter { !it.fromMe }
+        if (inbound.isEmpty()) return null
+        val last = inbound.last()
         val preview = if (update.group && last.sender.isNotBlank()) "${last.sender}: ${last.text}" else last.text
-        return update.copy(messages = news, preview = preview.take(280), lastTime = last.time)
+        return update.copy(
+            messages = inbound,
+            unread = inbound.size,
+            preview = preview.take(280),
+            lastTime = last.time,
+            lastFromMe = false,
+            lastSender = last.sender,
+        )
     }
 
     @Synchronized

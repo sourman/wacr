@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import app.wacr.core.IdentityHints
+import app.wacr.core.PersonRef
+import app.wacr.core.SelfSender
 import app.wacr.core.RawMessage
 import app.wacr.core.RawNotification
 
@@ -20,8 +22,12 @@ object Extract {
             null
         }
         val template = ex?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        val user = style?.user?.let { PersonRef(it.name?.toString(), it.key) }
+        val personApi = style?.messages?.any { it.person != null } == true
         val msgs = style?.messages?.map {
-            RawMessage(it.person?.name?.toString().orEmpty(), it.text?.toString().orEmpty(), it.timestamp)
+            val p = it.person
+            val self = SelfSender.isSelf(p?.let { x -> PersonRef(x.name?.toString(), x.key) }, user, personApi)
+            RawMessage(p?.name?.toString().orEmpty(), it.text?.toString().orEmpty(), it.timestamp, self)
         } ?: emptyList()
         return RawNotification(
             pkg = sbn.packageName,

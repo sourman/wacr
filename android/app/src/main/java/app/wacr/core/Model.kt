@@ -4,7 +4,7 @@ package app.wacr.core
 val WA_PKGS = setOf("com.whatsapp", "com.whatsapp.w4b")
 
 /** One message line inside a MessagingStyle notification. */
-data class RawMessage(val sender: String, val text: String, val time: Long)
+data class RawMessage(val sender: String, val text: String, val time: Long, val fromMe: Boolean = false)
 
 /** Plain copy of the parts of a StatusBarNotification wacr needs. No Android types, so it is unit-testable. */
 data class RawNotification(
@@ -30,6 +30,8 @@ data class IncomingMessage(
     val sender: String,
     val text: String,
     val time: Long,
+    /** True when the device user (Ahmed) wrote this line, e.g. an inline reply or a reply from a linked device. */
+    val fromMe: Boolean = false,
 )
 
 /** One chat's notification state, wacdp-style (who / preview / unread). */
@@ -47,6 +49,10 @@ data class ChatUpdate(
     val number: String? = null,
     /** Conversation jid from the notification, or null when it did not carry one. */
     val jid: String? = null,
+    /** True when the newest line in the notification was written by the device user, not the contact. */
+    val lastFromMe: Boolean = false,
+    /** Display name of the newest line's author: the contact, the group member, or "You". */
+    val lastSender: String = "",
 )
 
 /** Minimal accessibility-tree snapshot. id is the full view id, e.g. "com.whatsapp:id/status". */

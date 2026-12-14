@@ -1,6 +1,7 @@
 package app.wacr.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -110,5 +111,40 @@ class NotificationParserTest {
     @Test fun zeroTimeFallsBackToPostTime() {
         val u = NotificationParser.parse(raw(msgs = listOf(RawMessage("Alice", "x", 0))))!!
         assertEquals(999, u.messages[0].time)
+    }
+
+    @Test fun ownReplyIsNotUnreadAndNotThePreviewInbound() {
+        val u = NotificationParser.parse(
+            raw(
+                title = "Mohamed", text = "ok",
+                msgs = listOf(
+                    RawMessage("Mohamed", "how many numbers?", 1),
+                    RawMessage("", "same number", 2, fromMe = true),
+                ),
+            ),
+        )!!
+        assertEquals(1, u.unread)
+        assertTrue(u.lastFromMe)
+        assertEquals("You", u.lastSender)
+        assertEquals("same number", u.preview)
+        assertEquals("You", u.messages.last().sender)
+        assertTrue(u.messages.last().fromMe)
+    }
+
+    @Test fun inboundLastLineIsNotFromMe() {
+        val u = NotificationParser.parse(raw())!!
+        assertFalse(u.lastFromMe)
+        assertEquals("Alice", u.lastSender)
+    }
+
+    @Test fun ownLineInGroupHasNoSenderPrefix() {
+        val u = NotificationParser.parse(
+            raw(
+                title = "Fam: x", conv = "Fam", group = true,
+                msgs = listOf(RawMessage("Bob", "hi", 1), RawMessage("", "yo", 2, fromMe = true)),
+            ),
+        )!!
+        assertEquals("yo", u.preview)
+        assertTrue(u.lastFromMe)
     }
 }

@@ -22,28 +22,35 @@ object NotificationParser {
                     chatKey = n.key,
                     who = who,
                     group = n.isGroup,
-                    sender = it.sender.ifBlank { if (n.isGroup) "" else who },
+                    sender = when {
+                        it.fromMe -> SelfSender.ME
+                        else -> it.sender.ifBlank { if (n.isGroup) "" else who }
+                    },
                     text = it.text,
                     time = if (it.time > 0) it.time else n.postTime,
+                    fromMe = it.fromMe,
                 )
             }
         val last = msgs.lastOrNull()
         val text = last?.text ?: n.text.orEmpty()
         if (text.isBlank()) return null
-        val preview = if (n.isGroup && !last?.sender.isNullOrBlank()) "${last!!.sender}: $text" else text
+        val preview = if (n.isGroup && !last?.sender.isNullOrBlank() && last?.fromMe != true) "${last!!.sender}: $text" else text
         val (number, jid) = SenderIdentity.resolve(n.isGroup, n.hints)
         return ChatUpdate(
             pkg = n.pkg,
             chatKey = n.key,
             who = who,
             group = n.isGroup,
-            unread = maxOf(msgs.size, 1),
+            // Only lines from others count as unread; the user's own lines never do.
+            unread = if (msgs.isEmpty()) 1 else msgs.count { !it.fromMe },
             preview = preview.take(280),
             lastTime = last?.time ?: n.postTime,
             messages = msgs,
             canReply = n.hasReplyAction,
             number = number,
             jid = jid,
+            lastFromMe = last?.fromMe == true,
+            lastSender = last?.sender.orEmpty(),
         )
     }
 }

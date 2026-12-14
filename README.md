@@ -117,7 +117,7 @@ with the same headers (`Authorization: Bearer`, `X-Automation-Key`, `User-Agent:
 Each unread POST also sends `X-Wacr-Delivery-Id`:
 
 ```json
-{"event":"unread","chats":[{"who":"Chat or group title","preview":"[Sender: ]last text","unread":2,"muted":false}]}
+{"event":"unread","chats":[{"who":"Chat or group title","preview":"[Sender: ]last text","unread":2,"muted":false,"from_me":false,"sender":"Bob"}]}
 {"event":"wedge","chats":[],"note":"adb/notifications: ..."}
 ```
 

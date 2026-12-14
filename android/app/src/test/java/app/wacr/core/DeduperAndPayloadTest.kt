@@ -39,7 +39,7 @@ class DeduperAndPayloadTest {
         val p = Payload.unread(listOf(upd("hello" to 1)))
         assertEquals("unread", p.getString("event"))
         val c = p.getJSONArray("chats").getJSONObject(0)
-        assertEquals(setOf("who", "preview", "unread", "muted", "number", "jid"), c.keys().asSequence().toSet())
+        assertEquals(setOf("who", "preview", "unread", "muted", "number", "jid", "from_me", "sender"), c.keys().asSequence().toSet())
         assertEquals("Chat", c.getString("who"))
         assertEquals("hello", c.getString("preview"))
         assertEquals(1, c.getInt("unread"))
@@ -71,5 +71,38 @@ class DeduperAndPayloadTest {
     @Test fun denylistSubstringCaseInsensitive() {
         assertTrue(Payload.isDenied("Some Noisy Group", listOf("noisy")))
         assertFalse(Payload.isDenied("Alice", listOf("noisy", " ")))
+    }
+
+    private fun mixed(vararg m: Triple<String, Long, Boolean>): ChatUpdate {
+        val msgs = m.map { IncomingMessage("com.whatsapp", "k", "Mohamed", false, if (it.third) "You" else "Mohamed", it.first, it.second, it.third) }
+        return ChatUpdate("com.whatsapp", "k", "Mohamed", false, msgs.count { !it.fromMe }, msgs.last().text, msgs.last().time, msgs,
+            lastFromMe = msgs.last().fromMe, lastSender = msgs.last().sender)
+    }
+
+    @Test fun ownReplyAloneIsNeverPosted() {
+        val d = Deduper()
+        assertNotNull(d.fresh(mixed(Triple("q", 1, false))))
+        assertNull(d.fresh(mixed(Triple("q", 1, false), Triple("my reply", 2, true))))
+    }
+
+    @Test fun inboundAfterOwnReplyIsPostedWithoutTheOwnLine() {
+        val d = Deduper()
+        d.fresh(mixed(Triple("q", 1, false)))
+        d.fresh(mixed(Triple("q", 1, false), Triple("my reply", 2, true)))
+        val f = d.fresh(mixed(Triple("q", 1, false), Triple("my reply", 2, true), Triple("thanks", 3, false)))!!
+        assertEquals(listOf("thanks"), f.messages.map { it.text })
+        assertEquals("thanks", f.preview)
+        assertFalse(f.lastFromMe)
+        assertEquals("Mohamed", f.lastSender)
+    }
+
+    @Test fun payloadCarriesSenderAndFromMe() {
+        val f = Deduper().fresh(mixed(Triple("hello", 1, false)))!!
+        val c = Payload.unread(listOf(f)).getJSONArray("chats").getJSONObject(0)
+        assertFalse(c.getBoolean("from_me"))
+        assertEquals("Mohamed", c.getString("sender"))
+        val own = Payload.detail(mixed(Triple("mine", 1, true)))
+        assertTrue(own.getBoolean("from_me"))
+        assertTrue(own.getJSONArray("messages").getJSONObject(0).getBoolean("from_me"))
     }
 }
