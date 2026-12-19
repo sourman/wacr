@@ -19,6 +19,7 @@ data class RawNotification(
     val hasMessagingStyle: Boolean,
     val messages: List<RawMessage>,
     val hasReplyAction: Boolean = false,
+    val hints: IdentityHints = IdentityHints(),
 )
 
 data class IncomingMessage(
@@ -42,6 +43,10 @@ data class ChatUpdate(
     val lastTime: Long,
     val messages: List<IncomingMessage>,
     val canReply: Boolean = false,
+    /** Digits from the notification, or null when it did not carry a phone number. */
+    val number: String? = null,
+    /** Conversation jid from the notification, or null when it did not carry one. */
+    val jid: String? = null,
 )
 
 /** Minimal accessibility-tree snapshot. id is the full view id, e.g. "com.whatsapp:id/status". */
@@ -55,6 +60,12 @@ data class UiNode(
     val children: List<UiNode> = emptyList(),
     val left: Int = 0,
     val right: Int = 0,
+    val scrollable: Boolean = false,
+    val visible: Boolean = true,
+    /** Selected, or inside a selected ancestor (for example the active Personal/Work tab). */
+    val selected: Boolean = false,
+    /** View class name, e.g. "androidx.viewpager.widget.ViewPager". */
+    val className: String = "",
 ) {
     fun walk(): Sequence<UiNode> = sequence {
         yield(this@UiNode)

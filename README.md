@@ -2,6 +2,8 @@
 
 **wacr: WhatsApp Android Control Relay. It controls the real WhatsApp app on your own Android phone over adb and relays messages both ways, so no WhatsApp Web session is needed.**
 
+The on-phone app runs on the device and is set up from `android/README.md`. The adb CLI in this folder is the other way in: a computer drives that same WhatsApp app over adb.
+
 Drive the **real WhatsApp Android app** on a rooted phone over `adb` (uiautomator + intents).
 No WhatsApp Web, no CDP, no linked-device session. CLI names and JSON output mirror a WhatsApp Web / CDP
 helper set called `wacdp` where the phone can do the same job, so callers can switch transport without
@@ -29,14 +31,29 @@ changing their code.
 
 ## Setup
 
-```bash
-git clone https://github.com/<owner>/wacr && cd wacr   # python3 + adb + curl required, no pip deps
-cp config.json.example config.json                # edit: adb_serial (hub_health_url, webhook optional)
-# or keep it out of the checkout: ~/.config/wacr/config.json
-adb connect <adb_serial>                          # phone must be reachable and `su` available (reads WA prefs)
-bash gate.sh && echo idle                    # exit 0 only when idle
-python3 -m unittest discover -s tests             # offline parser tests, no phone needed
-```
+You need python3, adb, and curl. There are no pip packages.
+
+1. Copy the example config.
+
+   ```bash
+   cp config.json.example config.json
+   ```
+
+   To keep the file out of the checkout, copy it to `~/.config/wacr/config.json` instead.
+
+2. Set `adb_serial` in that file to the phone's `host:port` or USB serial. The phone has to be reachable, with `su` available so the gate can read WhatsApp prefs. `WACR_ADB` overrides the file.
+
+3. Run the idle gate. Exit 0 means the phone is idle.
+
+   ```bash
+   bash gate.sh && echo idle
+   ```
+
+4. Run the unit tests. They stay offline and do not need a phone.
+
+   ```bash
+   python3 -m unittest discover -s tests
+   ```
 
 Config keys (env overrides: `WACR_ADB`, `WACR_HUB_HEALTH`, `WACR_GATE`, `WACR_WEBHOOK_KEY`, `WACR_CONFIG`):
 
@@ -46,7 +63,7 @@ Config keys (env overrides: `WACR_ADB`, `WACR_HUB_HEALTH`, `WACR_GATE`, `WACR_WE
 | `hub_health_url` | optional call-hub `/health`; gate needs `call.busy` false. Empty = only check `mCallState` |
 | `gate_script` | default `./gate.sh` |
 | `webhook_url`, `webhook_key` | receive watcher target. Prefer the key in env `WACR_WEBHOOK_KEY` |
-| `denylist` | chat names the watcher ignores (substring, case-insensitive) |
+| `denylist` | exact chat title or shade key the watcher ignores (case-insensitive) |
 | `watch_interval_s` | watcher poll seconds (20) |
 | `watch_skip_when_busy` | skip watcher ticks during a live call (true) |
 | `min_send_gap_s` | minimum seconds between sends (90) |
@@ -95,28 +112,38 @@ Other gaps: no group-chat sending, no title search, no voice notes, `needle`-bas
 
 `daemon.py` reads `dumpsys notification --noredact` (one adb call per poll, **no screen polling, no UI
 actions**). It keeps the active WhatsApp MessagingStyle notifications, skips group summaries and
-non-message alerts, and POSTs the **same payload as wacdp's daemon** with the same headers
-(`Authorization: Bearer`, `X-Automation-Key`):
+non-message alerts, and POSTs the **same unread payload as wacdp's daemon**, one chat per request,
+with the same headers (`Authorization: Bearer`, `X-Automation-Key`, `User-Agent: gate-wa-listen/1.0`).
+Each unread POST also sends `X-Wacr-Delivery-Id`:
 
 ```json
 {"event":"unread","chats":[{"who":"Chat or group title","preview":"[Sender: ]last text","unread":2,"muted":false}]}
 {"event":"wedge","chats":[],"note":"adb/notifications: ..."}
 ```
 
-De-dupe key: chat key + `who|unread|preview|last message time`; a chat whose notification disappears
-(read or dismissed) is forgotten so its next message posts again. Skips ticks while the hub reports a live call.
+`state/watcher-queue.json` is the copy. A shade entry disappearing does not drop it, and the record
+stays in the file after a successful POST and after give-up. The snooze runs only after that save.
+If the process dies after the webhook returns success and before the ack is written, the next tick
+sends that copy once more with the same `X-Wacr-Delivery-Id`. If the webhook cannot be reached,
+retries last until 24 hours from receipt; the row is then marked `given_up`. Acked, rejected, and
+given-up rows are removed 7 days after receipt, and a repeated snapshot after that prune is a new
+delivery. Hiding is a 2-minute `cmd notification snooze`. A returning entry is
+hidden again. This is not a screen tap and it does not change notification settings. WhatsApp
+notifications stay enabled. While the hub reports a live call the watcher does not read or snooze;
+a copy already saved can still be posted.
 
 ```bash
-python3 daemon.py --print                 # show what's parsed right now, nothing else
-python3 daemon.py --seed                  # mark the current shade as seen (no POST)
-python3 daemon.py --once --dry-run        # one tick, prints would_post JSON, never POSTs
+python3 daemon.py --print                 # show what's parsed right now; no queue, no snooze
+python3 daemon.py --seed                  # save the current shade as already handled (no POST, no snooze)
+python3 daemon.py --once --dry-run        # one tick; prints would_post and would_dismiss; writes nothing
 # LIVE, only when you decide to (needs webhook_url + WACR_WEBHOOK_KEY):
 nohup env WACR_WEBHOOK_KEY=... python3 daemon.py >> logs/watcher.out 2>&1 &
 ```
 
-Limits: notifications exist only while WhatsApp shows them. Muted chats usually post no notification
-(so `muted` is always `false`). Dismissing the shade or Do Not Disturb hides messages from the watcher.
-Notification text can be long-redacted on locked screens; `--noredact` needs shell/adb privileges.
+Limits: the watcher only learns about a chat while WhatsApp puts it on the shade. Muted chats usually
+post no notification (so `muted` is always `false`). Do Not Disturb can keep a message off the shade,
+so it is never copied. Notification text can be long-redacted on locked screens; `--noredact` needs
+shell/adb privileges.
 
 ## Layout
 
